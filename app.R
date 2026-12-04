@@ -165,7 +165,8 @@ postal_code_error <- function(postal_code) {
 fn_build_individual_exposure_history <- function(residential_history_table,
                                                  exposure_window_start,
                                                  exposure_window_end,
-                                                 dropbox_token_file) {
+                                                 dropbox_token_file,
+                                                 version) {
   
   # ---- 0. Basic validations --------------------------------------------------
   if (!is.data.frame(residential_history_table))
@@ -286,24 +287,29 @@ fn_build_individual_exposure_history <- function(residential_history_table,
     }
   }
   
-  # ---- 2. Enforce data availability window (2010-01-01 to 2023-12-31) -------
-  data_start <- as.Date("2010-01-01")
-  data_end   <- as.Date("2023-12-31")
+ # ---- 2. Enforce data availability window -------
+  if (version == 'v4') {
+    data_start <- as.Date("2003-01-01")
+    data_end   <- as.Date("2024-12-31")
+  } else if (version == 'v3') {
+    data_start <- as.Date("2010-01-01")
+    data_end   <- as.Date("2023-12-31")
+  }
   orig_start <- exposure_window_start
   orig_end   <- exposure_window_end
   
   if (exposure_window_start < data_start) {
     exposure_window_start <- data_start
     warning(sprintf(
-      "Warning: The provided start date (%s) of the exposure window is outside the data availability window %s. The exposure window start date was automatically set to January 1, 2010.",
-      format(orig_start), sprintf("%s to %s", format(data_start), format(data_end))
+      "Warning: The provided start date (%s) of the exposure window is outside the data availability window %s. The exposure window start date was automatically set to %s.",
+      format(orig_start), sprintf("%s to %s", format(data_start), format(data_end)), format(data_start)
     ), call. = FALSE)
   }
   if (exposure_window_end > data_end) {
     exposure_window_end <- data_end
     warning(sprintf(
-      "Warning: The provided end date (%s) of the exposure window is outside the data availability window %s. The exposure window end date was automatically set to December 31, 2023.",
-      format(orig_end), sprintf("%s to %s", format(data_start), format(data_end))
+      "Warning: The provided end date (%s) of the exposure window is outside the data availability window %s. The exposure window end date was automatically set to %s.",
+      format(orig_end), sprintf("%s to %s", format(data_start), format(data_end)), format(data_end)
     ), call. = FALSE)
   }
   
@@ -496,8 +502,13 @@ fn_get_postal_code_data <- function(postal_code,
   abbr <- province_abbr[[info$province]]
   if (is.null(abbr)) stop(postal_code_error(postal_code), call. = FALSE)
   
-  filename     <- paste0(abbr, "_PC_CanOSSEM_weekly_wfs_pm25_", postal_code, "_all_yrs.RDS")
-  dropbox_path <- file.path("CanOSSEM_PC_Weekly_WFS_PM25_2010-2023", province_folder, filename)
+  if (version == 'v4') {
+    filename     <- paste0(abbr, "_PC_CanOSSEM_weekly_WFS_pm25_", postal_code, "_all_yrs.RDS")
+    dropbox_path <- file.path("CanOSSEM_PC_Weekly_WFS_PM25_2003-2024", province_folder, filename)
+  } else if (version == 'v3') {
+    filename     <- paste0(abbr, "_PC_CanOSSEM_weekly_wfs_pm25_", postal_code, "_all_yrs.RDS")
+    dropbox_path <- file.path("CanOSSEM_PC_Weekly_WFS_PM25_2010-2023", province_folder, filename)
+  }
   local_file   <- file.path(local_dir, filename)
   
   if (!file.exists(local_file) || overwrite) {
@@ -788,13 +799,15 @@ fn_run_individual_analysis <- function(res_hist,
                                        start_exposure,
                                        end_exposure,
                                        token_path,
-                                       IndividualID) {
+                                       IndividualID,
+                                       version) {
   
   output <- fn_build_individual_exposure_history(
     residential_history_table = res_hist,
     exposure_window_start     = start_exposure,
     exposure_window_end       = end_exposure,
-    dropbox_token_file        = token_path
+    dropbox_token_file        = token_path,
+    version                   = version
   )
   
   trajectory <- output[[1]]
@@ -850,7 +863,7 @@ fn_run_individual_analysis <- function(res_hist,
 }
 
 #### 11  Single-ID runner (handles repeated/duplicate windows) ##############
-fn_single <- function(d, token_path) {
+fn_single <- function(d, token_path, version) {
   id <- unique(d$IndividualID)
   
   exp_rows_raw <- d[, .(ExposureStartDate, ExposureEndDate)]
@@ -876,7 +889,8 @@ fn_single <- function(d, token_path) {
     start_exposure = win$ExposureStartDate,
     end_exposure   = win$ExposureEndDate,
     token_path     = token_path,
-    IndividualID   = id
+    IndividualID   = id,
+    version        = version
   )
 }
 
@@ -1304,7 +1318,28 @@ ui <- navbarPage(
 ")),
         
         actionButton("clear_files", "Clear all", class = "btn btn-sm btn-outline-secondary"),
+               div(style = "margin-top:16px;"),
+        selectInput(
+          "canossem_version",
+          tags$strong("Select CanOSSEM version:"),
+          c(
+            "Version 4 (2003-2024)" = "v4",
+            "Version 3 (2010-2023)" = "v3"
+          )
+        ),
         
+        tags$style(HTML("
+    #canossem_version {
+      margin-bottom: 0px;
+    }
+    #canossem_version + .help-block {
+      margin-top: 2px;
+    }
+  ")),
+        
+        helpText(
+          "The selected version defines the reference period for estimating the counterfactual value and the period over which exposure metrics can be calculated."
+        ),
         div(style = "margin-top:16px;"),
         shinyjs::disabled(
           actionButton("run_analysis", "Calculate Metrics",
@@ -1410,7 +1445,7 @@ ui <- navbarPage(
           width = 9,
           tags$h4(HTML("<b>About the Dashboard</b>")),
           HTML("
-<p>This dashboard uses information on individual-level residential histories (6-character postal codes) and defined exposure windows to calculate the 12 Multiyear Wildfire Smoke Exposure (MultiWiSE) metrics, which characterize an individual’s episodic exposure to wildfire smoke (WFS) PM<sub>2.5</sub>. The dashboard can be used to generate PM<sub>2.5</sub> exposure profiles and the MultiWiSE metrics for multiple individuals residing in Canada for any period between 2010-2023. Details on the required inputs to the dashboard can be found below in ‘Usage’, and details on the outputs provided by the dashboard can be found below in ‘Outputs.’ Additional details on the dashboard can be found in the README.</p>
+<p>This dashboard uses information on individual-level residential histories (6-character postal codes) and defined exposure windows to calculate the 12 Multiyear Wildfire Smoke Exposure (MultiWiSE) metrics, which characterize an individual’s episodic exposure to wildfire smoke (WFS) PM<sub>2.5</sub>. The dashboard can be used to generate PM<sub>2.5</sub> exposure profiles and the MultiWiSE metrics for multiple individuals residing in Canada for any period between 2003-2024. Details on the required inputs to the dashboard can be found below in ‘Usage’, and details on the outputs provided by the dashboard can be found below in ‘Outputs.’ Additional details on the dashboard can be found in the README.</p>
 "),
           
           tags$h4(HTML("<b>Usage</b>")),
@@ -1422,13 +1457,15 @@ ui <- navbarPage(
             tags$li("The provided postal codes must be valid and located in one of the 13 provinces or territories in Canada. The postal codes must be formatted to have 6 digits and no spaces (e.g., V5Z4R4)"),
             tags$li("Each individual must appear in both the exposure window file and the residential history file"),
             tags$li("The residential history for an individual should be contiguous (i.e., no gaps) and non-overlapping, and the start date for a given postal code must occur before the end date"),
-            tags$li(HTML("The exposure window for each individual must fall within the range of available PM<sub>2.5</sub> data (January 1, 2010 – December 31, 2023), be at least 1 year in length, and the exposure window start date must occur before the end date")),
+            tags$li(HTML("The exposure window for each individual must fall within the range of available PM<sub>2.5</sub> data (January 1, 2003 – December 31, 2024), be at least 1 year in length, and the exposure window start date must occur before the end date")),
             tags$li("The residential history for an individual must include residential information for the entirety of the exposure window"),
             tags$li("Each individual must appear exactly once in the exposure window file. Multiple exposure windows for the same individual will not be processed"),
             tags$li("No missing values in either file")
           ),
           HTML("
 <p>If any of the above conditions are not met, the dashboard will either: (1) automatically handle the issue and store an associated warning message detailing how the issue was addressed, or (2) stop running entirely or skip the problematic individual(s) and store an error message detailing what the issue was.</p>"),
+            HTML("
+<p><b>CanOSSEM</b> (Canadian Optimized Statistical Smoke Exposure Model) provides the daily total PM<sub>2.5</sub> estimates which are used to derive the estimates of WFS PM<sub>2.5</sub> and calculate the MultiWiSE metrics. The dashboard allows you to select which version of CanOSSEM to use. Version 4 (recommended) provides estimates for 2003–2024, while Version 3 provides estimates for 2010–2023. The selected version determines the reference period used to estimate the counterfactual value and the period over which the metrics can be calculated. More information about CanOSSEM is available <a href='https://www.sfu.ca/fhs/canossem/about-canossem.html' target='_blank'>here</a>.</p>"),
           tags$h5(HTML("<i>Running the dashboard for >500,000 individuals</i>")),
           HTML("
 <p>If you would like to process more than 500,000 indviduals, you can either: 1) Split your Exposure Window and Residential History files into multiple files such that each file contains ≤500,000 unique <code>IndividualID</code>s, or 2) Run the dashboard locally on your machine. To run the dashboard locally, download the code and files provided here: <a href='https://github.com/sfu-fhs-cleland/MultiWiSE_Canada_Dashboard' target='_blank'>https://github.com/sfu-fhs-cleland/MultiWiSE_Canada_Dashboard</a>. You can then open app.R in RStudio, hit 'Run App,' and proceed with processing your files.</p>"),
@@ -1833,6 +1870,7 @@ server <- function(input, output, session) {
   observeEvent(input$run_analysis, {
     tryCatch({
       req(v$file_ok, input$res_file, input$exp_file)
+      selected_version <- input$canossem_version
       output$run_alert <- renderUI(NULL)
       hide_upload()
       
@@ -1954,7 +1992,7 @@ server <- function(input, output, session) {
           warns <- character(); errs <- character()
           res <- tryCatch(
             withCallingHandlers(
-              fn_single(d, token_path = token_path_now),
+              fn_single(d, token_path = token_path_now, version = selected_version),
               warning = function(w) {
                 m <- conditionMessage(w)
                 if (!grepl('warnings? in .*summarise\\(', m, ignore.case = TRUE)) warns <<- c(warns, m)
