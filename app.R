@@ -354,7 +354,7 @@ fn_build_individual_exposure_history <- function(residential_history_table,
     overlap_end   <- min(pc_end,   exposure_window_end)
     if (overlap_end < overlap_start) next
     
-    dt <- fn_get_postal_code_data(pc, token_path = dropbox_token_file)
+    dt <- fn_get_postal_code_data(pc, token_path = dropbox_token_file, version)
     
     dt[, c("epiweek_start_date","epiweek_end_date") :=
          lapply(.SD, as.Date), .SDcols = c("epiweek_start_date","epiweek_end_date")]
@@ -478,6 +478,7 @@ province_abbr <- c(
 
 #### 5  Fetch & load postal-code file from Dropbox ############################
 fn_get_postal_code_data <- function(postal_code,
+                                    version,
                                     token_path  = resolve_token_path(),
                                     local_dir   = tempdir(),
                                     overwrite   = TRUE,
